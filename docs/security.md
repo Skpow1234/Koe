@@ -10,6 +10,7 @@ page is the specification the code must meet.
 1. The API key is **never** a command-line argument, never written to a file by Koe, never in
    a log, never in an error message, and is wiped from Koe's own buffers after use.
 2. TLS certificate and host-name verification are **always on**. There is no "insecure" flag.
+   Plain `http://` exists only for a loopback host, checked on the address actually connected to.
 3. Model output is **untrusted text**: it is sanitized before it reaches a terminal or a pipe
    and it is **never executed**.
 4. Everything is bounded: prompt, response, SSE lines, JSON depth, strings, time. Hitting a
@@ -26,12 +27,13 @@ page is the specification the code must meet.
 | API key | Leaks via logs, error messages, verbose transport traces, crash reports | Never logged; transport trace/verbose output is never enabled; error text built without it; optional Kiroku redaction |
 | API key | Key file readable by other users | `0600` check (below); refuse otherwise |
 | API key | Sent to the wrong host | Fixed endpoint from config; **redirects are not followed**; no userinfo in URLs |
+| API key, prompt | Sent in clear text to a non-loopback host that looks like loopback (`http://127.0.0.1@evil`, `localhost.evil.com`, a hostname that resolves to 127.0.0.1 only for a moment, DNS rebinding, IPv4-mapped IPv6, decimal / octal / hex address forms, trailing dots) | Strict URL parser, canonical-literal and exact-name rules, and a check of the **address actually connected to** (see [Transport](#transport)) |
 | API key | Remains in memory / core dumps | Wipe own copies; disable core dumps for the process where the platform allows (open item) |
 | Prompt text (may be a file, a log, source code) | Sent to a host the user did not intend | Endpoint is explicit, no built-in default; the docs state that the whole prompt leaves the machine |
 | Prompt text | Written to disk | Koe writes no prompt to disk except the history file of `koe chat` (M2): `0600`, opt-out, documented |
 | Terminal | Model output carrying escape sequences (cursor movement, title change, clipboard-write sequences, colour spoofing, hiding text) | Sanitizer, see [Untrusted output](#untrusted-output) |
 | User's shell | Model output suggesting commands that get executed | Koe never executes anything; backlog suggestion mode needs an explicit confirm and still never auto-runs |
-| Answer integrity | Man-in-the-middle altering the answer | Verified TLS; no downgrade to plain HTTP except the loopback rule |
+| Answer integrity | Man-in-the-middle altering the answer | Verified TLS; no plain HTTP except to loopback; no redirects, so no https -> http downgrade |
 | Availability | Endless or huge response, slow-drip connection, stalled TLS | Size caps, connect/total/idle timeouts, cancel on Ctrl+C |
 | Parsers | Malformed JSON or SSE crashing or exhausting memory | Bounded own parsers, fuzzed in M3 |
 | Input via stdin | Prompt injection: data piped in contains instructions aimed at the model | Out of Koe's control; mitigated by treating the answer as untrusted and never acting on it |
@@ -73,16 +75,32 @@ page is the specification the code must meet.
   the system trust store (an extra CA file may be configured). There is no `--insecure`; a
   verification failure is exit 3 with the reason class (expired, unknown issuer, name mismatch),
   never a prompt to continue.
-- **HTTPS only**, with one proposed exception for local-model use: `http://` to a loopback
-  address (`localhost`, `127.0.0.1`, `::1`), because no key should ever cross a real network in
-  clear text. If a key is configured and the endpoint is plain HTTP to a non-loopback host, Koe
-  refuses (exit 4). The exact policy is an open item in [contract.md](contract.md#open-items).
-- **No redirects followed:** a redirect would carry the bearer credential to another host. A
-  3xx answer is an API error (exit 1) naming the status.
+- **HTTPS, with one decided exception: loopback `http://`** (local models, and the loopback fake
+  server in the integration tests, which therefore need no test-only switch). No key should ever
+  cross a real network in clear text, so plain `http://` is allowed **only** when both hold:
+  1. **The URL names loopback, strictly.** The host is a literal in 127.0.0.0/8 written as four
+     canonical decimal parts, the literal `::1` (in brackets), or exactly `localhost` (ASCII,
+     case-insensitive). Everything else is not loopback by name: other names that merely resolve
+     to loopback (`localhost.evil.com`, `loopback.example.com`), a trailing dot (`localhost.`,
+     `127.0.0.1.`), short / decimal / octal / hex IPv4 forms (`127.1`, `2130706433`, `0177.0.0.1`,
+     `0x7f.0.0.1`), IPv4-mapped IPv6 (`[::ffff:127.0.0.1]`), IPv6 zone ids, an empty or
+     out-of-range port, and userinfo. The host is taken from a strict parser of Koe's own, never from a
+     permissive `inet_aton`-style routine, and a URL with userinfo is refused first (exit 4),
+     so `http://127.0.0.1@evil` can never be read as host `127.0.0.1`.
+  2. **The address actually used is loopback.** The name is resolved and the transport checks the
+     address it is about to connect to (every candidate, the connected peer, not just the
+     string); a `localhost` that resolves to anything outside 127.0.0.0/8 or `::1`, or an answer
+     that changes between the check and the connect (DNS rebinding), makes the request fail
+     (exit 2, like any refused `http://`) **before** any byte or key is sent. A proxy is never used for a plain-http request.
+  Any other `http://` is refused with **exit 2** and a clear message, whether or not a key is
+  configured. The API key is never sent over plain http except to a loopback address.
+- **No redirects followed:** a redirect would carry the bearer credential to another host, or
+  downgrade https to http. A 3xx answer is an API error (exit 1) naming the status.
 - **No userinfo** (`user:pass@host`) in the endpoint URL (exit 4).
 - **Proxies:** the HTTP library honours the standard proxy environment variables by default;
-  a proxy sees the destination and, for plain HTTP, the key. Whether Koe disables proxies or
-  documents them is an open item.
+  a proxy sees the destination and, for plain HTTP, the key, which is why a plain-http request
+  never goes through one (above). Whether Koe disables proxies for https or documents them is an
+  open item.
 - **No telemetry, no update check, no extra requests:** Koe contacts only the configured
   endpoint, once per question.
 - **Never implement TLS ourselves.** The library is the system's; Koe does not vendor or patch

@@ -32,8 +32,9 @@ Layout and module sketch: [architecture.md](architecture.md). The grammar is spe
   `-V`) prints `koe <major>.<minor>.<patch>` on stdout.
 - **Targets:** the executable `koe` (alias `Koe::koe`), installed to `bin/`. The static library
   `koe_core` behind it (everything except `main()` and the network transport, linked by the unit
-  tests) is internal: not installed, not exported. Optional internal targets: `koe_http_curl`,
-  `koe_tui`, `koe_kiroku`.
+  tests) is internal: not installed, not exported. Further internal targets: `koe_http_curl` (option
+  `KOE_WITH_CURL`: unset default = AUTO, explicit ON = required, OFF = none), and the optional `koe_tui`, `koe_kiroku` (OFF by
+  default).
 - **Pinning:** consumers pin an exact tag (a script or CI pipeline should pin the tag of the Koe
   it installs or builds).
 - **Upgrade flow:** tag the upstream first (Irodori, Shiori, ...), then bump the `<DEP>_TAG`
@@ -47,7 +48,7 @@ Layout and module sketch: [architecture.md](architecture.md). The grammar is spe
 |-----------|--------|-------|
 | CLI: one-shot `koe [PROMPT...]` with `--model`, `--endpoint`, `--system`, `--no-stream`, `--raw`, `--config`, `--help`, `--version` | `experimental` | M0 (M1 adds streaming and the request-shaping flags). Intent is `stable`; called `experimental` until v1.0.0 |
 | CLI: stdout/stderr contract (answer on stdout, diagnostics on stderr) | `experimental` | **stable-intent**: intended to be frozen early |
-| CLI: exit codes (0, 1, 2, 3, 4, 130) | `experimental` | **stable-intent**: intended to be frozen early |
+| CLI: exit codes (0, 1, 2, 3, 4, 5, 130) | `experimental` | **stable-intent**: intended to be frozen early |
 | Config file format, search path, environment variable names | `experimental` | Likely to change before v0.2.0 (see Open items) |
 | `koe chat` subcommand and its history file | `experimental` | M2; not specified beyond the sketch |
 | Request-shaping flags (roles, templates, JSON mode) | `experimental` | M1; names not fixed |
@@ -69,7 +70,7 @@ koe chat [options]                  # M2, not part of M0/M1
 |--------|---------|
 | `PROMPT...` | Zero or more words, joined with single spaces into the instruction. May be empty if stdin supplies the prompt. `--` ends option parsing so a prompt may start with `-`. |
 | `--model M`, `--model=M` | Model name sent in the request. Overrides config and environment. At most once. |
-| `--endpoint URL`, `--endpoint=URL` | Full URL of the chat-completion style endpoint. Must be `https://` (plain `http://` only for a loopback host, see [security.md](security.md#transport)). No userinfo (`user:pass@`) in the URL. At most once. |
+| `--endpoint URL`, `--endpoint=URL` | Full URL of the chat-completion style endpoint. Must be `https://`; plain `http://` is allowed only for a loopback host (exit 2 otherwise), see [Decisions](#decisions) and [security.md](security.md#transport). No userinfo (`user:pass@`) in the URL. At most once. |
 | `--system TEXT`, `--system=TEXT` | System prompt (M0: accepted and sent as the first message; M1: documented together with roles/templates). At most once. |
 | `--no-stream` | Wait for the complete answer, then print it. In M0 this is the only mode (accepted, no effect); from M1 streaming is the default. |
 | `--raw` | Never render markdown, even on a terminal: print the (sanitized) text. From M2; accepted and a no-op before. |
@@ -136,13 +137,15 @@ after the request is built, and never printed or logged. Details and limits of t
 |------|------|------|
 | `0` | ok | the answer was received and written; also `--help` / `--version` |
 | `1` | API error | the endpoint answered with an HTTP error status or an error object (bad request, auth refused, rate limit, server error) or an `error` event in a stream, or the answer was empty/unparseable at the protocol level |
-| `2` | usage | bad command line (unknown option, `--api-key`, missing/duplicate value, nothing to send, prompt over the limit, invalid UTF-8 prompt, `koe chat` in a build without the interactive mode) |
+| `2` | usage | bad command line (unknown option, `--api-key`, missing/duplicate value, nothing to send, prompt over the limit, invalid UTF-8 prompt, `koe chat` in a build without the interactive mode) or a **plain `http://` endpoint whose host is not loopback** (also when the endpoint comes from the environment or the config file, and also when a `localhost` name resolves to a non-loopback address): nothing is sent, no key leaves the process |
 | `3` | network / TLS | cannot resolve or connect, TLS verification failed, timeout, connection dropped before the answer was complete (also mid-stream: the partial answer already written stays written) |
-| `4` | config / secret | missing endpoint or model, unreadable or malformed config, key file with unsafe permissions or unreadable, forbidden key in the config, invalid endpoint URL; also stdout cannot be written |
+| `4` | config / secret | missing endpoint or model, unreadable or malformed config, key file with unsafe permissions or unreadable, forbidden key in the config, malformed endpoint URL or one with userinfo (a well-formed plain `http://` URL to a non-loopback host is exit 2); also stdout cannot be written |
+| `5` | no transport | The binary was built without an HTTP transport (`KOE_WITH_CURL` left unset and libcurl was not found at configure time, or `-DKOE_WITH_CURL=OFF`; an explicit `-DKOE_WITH_CURL=ON` without libcurl fails configure instead): every command that would use the network exits 5 with `koe: built without an HTTP transport`. The check runs after the command line is parsed (usage errors, exit 2, are reported first) and before the config file and the key are read, so nothing is read from the config or the key sources (see [Decisions](#decisions)) |
 | `130` | interrupted | SIGINT (Ctrl+C) received; partial output already written stays; the process ends cleanly (no signal death) with status 130 |
 
 `1`, `3` and `4` are distinguishable on purpose so a script can retry on `3`, stop on `1`, and
-alert on `4`. Exit `0` is never returned for a truncated or failed answer.
+alert on `4`; `5` is a property of the build, not of the request. Exit `0` is never returned for a
+truncated or failed answer.
 
 ### Streams
 
@@ -198,15 +201,44 @@ Works with (mirrors [relations.md#requires](relations.md#requires)):
 | Ishidatami | optional | v0.3.0 (M2) |
 | Kuchi | transitive | v0.2.0 (via Chakai; open item) |
 | Kiroku | optional | TBD |
-| libcurl | optional (system) | TBD |
+| libcurl | system library; option `KOE_WITH_CURL` (unset default = AUTO, explicit ON = required, OFF = none) | TBD |
 
 Per-release notes: see `CHANGELOG.md`.
 
 ---
 
+## Decisions
+
+Made by the project owner; all stay `experimental` until v1.0.0.
+
+- **`KOE_WITH_CURL`: unset default = AUTO, explicit ON = required, OFF = none.** This is a documented
+  exception to the Foundation rule that optional dependencies default OFF: libcurl is the transport the
+  product exists for, not an extra. With the option **unset** (the default) and libcurl not found,
+  configure **still succeeds**: a status message is printed, `koe_http_curl` is not built, `koe_core` and
+  the unit tests build, and the `koe` executable is built with **no transport**, so every network command
+  exits 5 with `koe: built without an HTTP transport`. An **explicit `-DKOE_WITH_CURL=ON`** means
+  libcurl is required: with libcurl not found, configure **fails** with a clear error (no silent
+  fallback). `-DKOE_WITH_CURL=OFF` forces the no-transport build and skips the search.
+- **Exit-5 check order.** The "no transport" check (exit 5) runs after the command line is parsed, so
+  usage errors (exit 2) are always reported first, and before the config file and the key are read, so a
+  no-transport build never touches the config or the key sources. Consequence: in such a build, a
+  condition that needs the config file or the environment to be read (for example a non-loopback plain
+  `http://` endpoint that comes from there) is not reached; the command exits 5.
+- **Plain `http://` only to loopback.** `http://` is allowed **only** when the target host is
+  loopback: a literal address in 127.0.0.0/8, `::1`, or the name `localhost`, **and** the address
+  Koe resolves and actually connects to is loopback too. The check is on the resolved / connected
+  address, not just the string, and no other name is accepted merely because it resolves to
+  loopback. `http://` to any other host is refused with exit 2 and a clear message, before any
+  connection or key use. `https://` always verifies the certificate chain and the host name; there
+  is still no insecure flag; redirects are still not followed (so no https -> http downgrade). The
+  API key is never sent over plain http except to loopback. Details and the hostile-URL list:
+  [security.md](security.md#transport).
+
+---
+
 ## Open items
 
-Contract-level things NOT yet decided (nothing is resolved yet; this is a baseline):
+Contract-level things NOT yet decided (the decisions above were made; the rest is a baseline):
 
 - **Chat-completion request/response shape:** the exact JSON field names, the streaming event
   framing (SSE `data:` lines, end-of-stream marker) and the error object shape are assumed
@@ -215,13 +247,13 @@ Contract-level things NOT yet decided (nothing is resolved yet; this is a baseli
 - **Config format:** the TOML-subset above vs. a plain `key=value` file; file name
   (`config.toml`); whether a project-local `.koe` file may exist (rejected for now: a repo
   could redirect the endpoint).
-- **`KOE_WITH_CURL` default:** the Foundation rule says optional dependencies default OFF, but
-  a default build with no HTTP transport produces no `koe` executable. Proposed: ON when
-  libcurl is found, OFF otherwise with a clear message; to be confirmed.
 - **libcurl minimum version** and which TLS backend is acceptable (the system's).
-- **Plain `http://` to loopback:** allowed only for `localhost`/`127.0.0.1`/`::1` and only
-  with an explicit setting, or forbidden entirely? Needed for local-model use and for the fake
-  server in integration tests (the tests could use a test-only switch).
+- **Loopback http details:** the exact message text for the exit-2 refusal; how "a proxy is
+  never used for a plain-http request" ([security.md](security.md#transport)) is enforced with
+  libcurl's settings (a request that would go through a proxy is refused, because the connected
+  peer would not be loopback); how the
+  transport inspects each candidate address (libcurl's open-socket callback is the candidate) and
+  that this is covered by the loopback fake server and a hostile-resolver fake.
 - **Auth header:** bearer scheme assumed; a configurable header name/scheme is not decided.
 - **Prompt limit** (1 MiB), response limit, timeouts and retry counts: proposals in
   [security.md](security.md#limits), to be validated.
@@ -232,8 +264,11 @@ Contract-level things NOT yet decided (nothing is resolved yet; this is a baseli
 - **Streaming + rendering (M2):** Shiori renders a whole document; incremental rendering of a
   partial answer needs either re-rendering the open block or a streaming API in Shiori (TBD).
 - **Shiori release:** not released; minimum version `v0.2.0` is a planning value.
-- **Kuchi via Chakai (M2):** whether Chakai exposes the controlling-terminal open so
-  `echo text | koe chat` works. If not, `koe chat` requires a terminal on stdin.
+- **Kuchi via Chakai (M2), decided:** Chakai v0.3.1 exposes the controlling-terminal open
+  (`ChakaiOptions` / `chakai_run_ex`, experimental), so `echo text | koe chat` works with the
+  optional `koe_tui` target; it needs Chakai >= v0.3.1 (not yet released) and Kuchi >= v0.2.0
+  transitively. Without `koe_tui`, `koe chat` exits 2 as before. Remaining open: what `koe chat`
+  does when no controlling terminal exists at all (proposed: exit 3 with a message).
 - **History file (M2):** format (line-delimited JSON assumed), location, `0600`, size cap and
   whether it may contain prompts piped from stdin (privacy).
 - **Distinguishing partial output:** whether a mid-stream failure should mark the stdout

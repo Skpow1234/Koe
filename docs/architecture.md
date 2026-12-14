@@ -83,16 +83,20 @@ Options considered:
 
 | Option | For | Against |
 |--------|-----|---------|
-| **System libcurl** (recommended default) | Mature TLS, proxy, IPv6, timeouts, connection reuse; certificate store handled by the platform; widely packaged | A runtime/build dependency outside the Foundation set; large API surface to constrain; keeps its own copy of header strings |
+| **System libcurl** (chosen) | Mature TLS, proxy, IPv6, timeouts, connection reuse; certificate store handled by the platform; widely packaged | A runtime/build dependency outside the Foundation set; large API surface to constrain; keeps its own copy of header strings |
 | Own minimal HTTP/1.1 client over a TLS library | Small, fully controlled | Needs a TLS library anyway; chunked encoding, redirects, proxies, timeouts and IPv6 all re-implemented and fuzzed; **writing TLS ourselves is out of the question** |
 
-Decision (recommended, to be confirmed in M0): **libcurl as a system dependency, found by CMake
+Decision (libcurl as the transport and the `KOE_WITH_CURL` default are decided; versions are to be confirmed in M0): **libcurl as a system dependency, found by CMake
 (`find_package(CURL)`), not fetched and not vendored**. It is isolated behind a small
 transport interface (`http.h`: one function that performs a POST and delivers status, headers
 and body chunks to callbacks, plus a cancel check). `koe_core` never includes a libcurl header,
-so `-DKOE_WITH_CURL=OFF` builds the core and all unit tests on a machine without libcurl; the
-unit tier swaps in `fake_http`. libcurl settings Koe pins: verification on, redirects off,
-protocols limited to HTTPS (and loopback HTTP if allowed), no verbose output, signals off
+so the core and all unit tests build on a machine without libcurl; the unit tier swaps in
+`fake_http`. `KOE_WITH_CURL` left unset (documented exception) behaves as AUTO: without
+libcurl, configure succeeds and `koe` is built with no transport (exit 5); an explicit
+`-DKOE_WITH_CURL=ON` means required and fails configure without libcurl; `-DKOE_WITH_CURL=OFF`
+forces no transport ([contract.md](contract.md#decisions)). libcurl settings Koe pins: verification on,
+redirects off, HTTPS, plus plain HTTP only to loopback (the transport checks the address it is
+about to connect to; a proxy is never used for plain HTTP), no verbose output, signals off
 (`CURLOPT_NOSIGNAL`), explicit timeouts.
 
 ### JSON
@@ -161,7 +165,8 @@ untrusted byte and any output. Nothing else touches either, so both are small an
 Integration tests run the real transport against a loopback fake HTTP server written in C
 (`tests/fake_server/`): scripted status codes, headers, delayed or chunked bodies, SSE streams,
 mid-stream disconnects, slow drips, oversized bodies, redirects. It listens on `127.0.0.1` on an
-ephemeral port, so it works in a plain container and no real host is ever contacted. TLS
+ephemeral port and speaks plain http, which the loopback rule allows (no test-only switch), so it
+works in a plain container and no real host is ever contacted. TLS
 failure cases need a TLS peer: open item ([development.md](development.md#standalone-mode)).
 
 ---

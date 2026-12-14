@@ -3,7 +3,7 @@
 **声** — *voice*  
 Pipe text through a language model from the command line. C17 executable (`koe`).
 
-Requires: Irodori >= v0.3.0, libcurl (system library, not a Foundation repo). From M2 also Shiori >= v0.2.0 (TBD: not released yet); optional: Chakai >= v0.3.0 and Ishidatami >= v0.3.0 (interactive chat target), Kiroku (TBD). See [docs/relations.md](docs/relations.md#requires).
+Requires: Irodori >= v0.3.0, libcurl (system library, not a Foundation repo; `KOE_WITH_CURL` unset (the default) uses libcurl when found, and without it configure still succeeds but `koe` is built with no transport and exits 5 on network commands; an explicit `-DKOE_WITH_CURL=ON` fails configure when libcurl is not found, and `-DKOE_WITH_CURL=OFF` forces no transport). From M2 also Shiori >= v0.2.0 (TBD: not released yet); optional: Chakai >= v0.3.1 (not yet released) and Ishidatami >= v0.3.0 (interactive chat target), Kiroku (TBD). See [docs/relations.md](docs/relations.md#requires).
 
 ## Status
 
@@ -30,8 +30,9 @@ styled markdown when it is a terminal (M2). Diagnostics go to stderr. The API ke
 taken from the command line and never logged; model output is untrusted text and is
 sanitized before it reaches a terminal (see [docs/security.md](docs/security.md)).
 
-Exit codes: `0` ok, `1` API error, `2` usage error, `3` network or TLS error, `4` config or
-secret error, `130` interrupted.
+Exit codes: `0` ok, `1` API error, `2` usage error (also a plain `http://` endpoint that is not
+loopback), `3` network or TLS error, `4` config or secret error, `5` built without an HTTP
+transport, `130` interrupted. Plain `http://` is accepted only for a loopback host.
 
 Build and test (planned, Linux, Podman; there is no `CMakeLists.txt` yet, so this does not run today):
 

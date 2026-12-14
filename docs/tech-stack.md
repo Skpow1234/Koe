@@ -6,8 +6,8 @@
 |--------|----------------|
 | Language | **C17** |
 | Build | CMake; executable `koe` over an internal static library `koe_core`; Foundation upstreams fetched by tag via FetchContent (see [development.md](development.md#dependencies)) |
-| Deps | Foundation repos fetched by git tag via CMake FetchContent (`cmake/Dependencies.cmake`, planned); libcurl is a **system** library found with `find_package(CURL)`; see [development.md](development.md#dependencies) |
-| HTTP / TLS | System libcurl behind a small transport interface (recommended default, to be confirmed in M0); own TLS is out of the question; see [architecture.md](architecture.md#http-and-tls) |
+| Deps | Foundation repos fetched by git tag via CMake FetchContent (`cmake/Dependencies.cmake`, planned); libcurl is a **system** library found with `find_package(CURL)` (option `KOE_WITH_CURL`: unset = AUTO, so without libcurl the `koe` binary has no transport and exits 5; explicit ON = required, configure fails without libcurl; OFF = no transport); see [development.md](development.md#dependencies) |
+| HTTP / TLS | System libcurl behind a small transport interface (used by default when found); https always verified, plain `http://` only to loopback (checked on the connected address); own TLS is out of the question; see [architecture.md](architecture.md#http-and-tls) |
 | JSON | Own small bounded parser/writer (decided); see [architecture.md](architecture.md#json) |
 | Streaming | Server-sent events (SSE) over the HTTPS response, own chunk-safe parser |
 | Provider API | Chat-completion style JSON over HTTPS with a configurable endpoint, behind a small vtable |
